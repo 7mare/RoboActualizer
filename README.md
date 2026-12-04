@@ -10,8 +10,9 @@ learns only a tiny **actualizer** that selects the task-conditioned future and r
 This repository contains the training and evaluation code on LIBERO, LIBERO-Plus and RoboTwin 2.0.
 
 <p align="center">
-    <img src="assets/LIBERO.png" width="49%" alt="LIBERO success rate versus trainable parameters" />
-    <img src="assets/LIBERO-Plus.png" width="49%" alt="LIBERO-Plus success rate versus trainable parameters" />
+    <img src="assets/LIBERO.png" width="32%" alt="LIBERO success rate versus trainable parameters" />
+    <img src="assets/LIBERO-Plus.png" width="32%" alt="LIBERO-Plus success rate versus trainable parameters" />
+    <img src="assets/RoboTwin.png" width="32%" alt="RoboTwin 2.0 success rate versus trainable parameters" />
 </p>
 
 ## Highlights
