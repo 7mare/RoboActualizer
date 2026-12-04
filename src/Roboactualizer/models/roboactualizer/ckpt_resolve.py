@@ -21,6 +21,9 @@ def check_ckpt_matches_cfg(ckpt: str, cfg: DictConfig) -> None:
         "frame_interval": (meta.get("frame_interval"), m.frame_interval),
         "backbone": (meta.get("backbone", {}).get("model_name"), m.backbone.model_name),
         "image_size": (list(meta.get("backbone", {}).get("image_size", [])), list(m.backbone.image_size)),
+        # Older ckpts have no action_shift: it equals shift there.
+        "action_shift": (float(meta.get("action_shift", meta.get("shift", m.shift))),
+                         float(m.get("action_shift", None) if m.get("action_shift", None) is not None else m.shift)),
     }
     bad = {k: v for k, v in expected.items() if v[0] != v[1]}
     if bad:

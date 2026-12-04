@@ -530,6 +530,7 @@ class FlowPolicy(nn.Module):
         freq_dim: int = 256,
         num_train_timesteps: int = 1000,
         shift: float = 5.0,
+        action_shift: float | None = None,
         num_inference_steps: int = 10,
         action_weight: float = 1.0,
         image_predict_weight: float = 1.0,
@@ -578,7 +579,9 @@ class FlowPolicy(nn.Module):
         self.image_decoder = ImageDecoder(d_model, backbone.embed_dim)
         self.action_decoder = ActionDecoder(d_model, action_dim)
         self.image_scheduler = FlowMatchScheduler(num_train_timesteps, shift)
-        self.action_scheduler = FlowMatchScheduler(num_train_timesteps, shift)
+        # action_shift: separate sigma shift for the action branch (None = same as the image branch).
+        self.action_shift = float(shift if action_shift is None else action_shift)
+        self.action_scheduler = FlowMatchScheduler(num_train_timesteps, self.action_shift)
 
         # Non-persistent RoPE buffers: static addresses for CUDA graphs, absent from ckpts.
         grid_h, grid_w = backbone.patch_grid

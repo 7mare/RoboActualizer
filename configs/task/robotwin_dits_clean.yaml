@@ -1,0 +1,49 @@
+# @package _global_
+# RoboTwin 2.0 official protocol: train on the 50 clean demos per task only (2,500 episodes), test on
+# demo_clean (Easy) and demo_randomized (Hard). 300M DiT-S with fp32 master weights:
+#   - data: the clean subset (scripts/download_robotwin_3d.py --clean), its own latent cache, and action/state
+#     stats computed on the clean subset only (no statistics from randomized demos)
+#   - 15 epochs (262,935 steps at batch 32), AdamW weight decay 0.1 with no decay on 1-D params (biases, norm gains)
+#   - separate flow-matching sigma shift per branch: video 5.0 (model.shift), action 1.0 (model.action_shift)
+#   - EMA 0.9999 of the trainable params saved to checkpoints/weights_ema/ (the released checkpoint is the raw weights)
+# Released checkpoint: robotwin_clean50_ep15_ashift1/step_262935.pt (Easy 85.50 / Hard 21.40 / mean 53.45, 100 eps).
+defaults:
+  - override /data: robotwin_jpfm
+  - override /model: joint_predict_fm_robotwin
+  - _self_
+
+run_name: robotwin_wm_dits_clean50_rope_noattn_ind_mlp_latnorm_clip4int4_ratio8_f4_32_ep15_2e-4_fp32mw_wd0.1_no1d_ashift1
+output_dir: ./runs/${run_name}
+
+data:
+  train:
+    episode_ids_file: ./data/robotwin_3d/subset_clean50.json
+    rgb_latent_cache_dir: ./data/int4_clip4/robotwin_clean
+    pretrained_norm_stats: null   # computed on the clean subset
+
+model:
+  dit_size: s
+  latent_norm_stats_path: ./data/int4_clip4/robotwin_clean/latent_norm_stats.json
+  shift: 5.0
+  action_shift: 1.0
+
+# Trainable params stay fp32 (AdamW in fp32); forward still runs under bf16 autocast.
+fp32_master_weights: true
+
+batch_size: 32
+num_workers: 8
+lr_scheduler_type: cosine
+learning_rate: 2e-4
+num_epochs: 15
+max_steps: null
+log_every: 10
+save_every: 17529              # one epoch: ceil(560900 / 32)
+eval_every: 0
+gradient_accumulation_steps: 1
+weight_decay: 0.1
+weight_decay_exclude_1d: true  # no weight decay on 1-D params
+ema_decay: 0.9999
+resume: null
+
+wandb:
+  name: ${run_name}

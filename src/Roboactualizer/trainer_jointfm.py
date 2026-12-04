@@ -56,6 +56,11 @@ class JointPredictFMTrainer:
         self.eval_every = int(cfg.eval_every)
         self.gradient_accumulation_steps = int(cfg.gradient_accumulation_steps)
         self.max_grad_norm = float(cfg.max_grad_norm)
+        # Optional EMA of the trainable params (fp32 shadow), saved next to the raw weights as weights_ema/.
+        ema_decay = cfg.get("ema_decay", None)
+        self.ema_decay = float(ema_decay) if ema_decay else None
+        self._ema_named = None  # [(name, param)] of trainable params, set lazily
+        self._ema = None        # fp32 shadow tensors aligned with _ema_named
         self.seed = int(cfg.seed)
 
         self.resume = cfg.resume
@@ -104,7 +109,7 @@ class JointPredictFMTrainer:
         # Freeze non-trainable modules before optimizer/deepspeed initialization.
         self._apply_jointfm_train_mode(self.model)
         self.optimizer = torch.optim.AdamW(
-            self.model.trainable_parameters(),
+            self._param_groups(),
             lr=self.learning_rate,
             weight_decay=self.weight_decay,
             betas=(0.9, 0.95),
@@ -308,6 +313,17 @@ class JointPredictFMTrainer:
             sub.train()
             sub.requires_grad_(True)
 
+    def _param_groups(self):
+        """weight_decay_exclude_1d: no weight decay on biases and norm gains (1-D params); default decays everything."""
+        params = self.model.trainable_parameters()
+        if not bool(self.cfg.get("weight_decay_exclude_1d", False)):
+            return params
+        decay = [p for p in params if p.ndim >= 2]
+        no_decay = [p for p in params if p.ndim < 2]
+        logger.info("weight decay on %d tensors (%.1fM params); none on %d 1-D tensors (%.2fM params)",
+                    len(decay), sum(p.numel() for p in decay) / 1e6, len(no_decay), sum(p.numel() for p in no_decay) / 1e6)
+        return [{"params": decay}, {"params": no_decay, "weight_decay": 0.0}]
+
     def _prepare_jointfm_batch(self, sample):
         """Split a dataset sample into z0, future latents, action chunk, proprio and text."""
         device = self.accelerator.device
@@ -444,7 +460,39 @@ class JointPredictFMTrainer:
         model.metadata.update(self._clip_meta)
         ckpt_path = os.path.join(self.weights_dir, f"{step_tag}.pt")
         model.save_checkpoint(ckpt_path, optimizer=None, step=self.global_step)
+        if self._ema is not None:
+            self._save_ema_weights(model, step_tag)
         return ckpt_path
+
+    # ---------------------------------------------------------------- EMA
+    def _ema_init(self):
+        model = self.accelerator.unwrap_model(self.model)
+        self._ema_named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+        self._ema = [p.detach().float().clone() for _, p in self._ema_named]
+        logger.info("EMA enabled: decay=%s over %d tensors (%.1fM params)", self.ema_decay, len(self._ema),
+                    sum(t.numel() for t in self._ema) / 1e6)
+
+    @torch.no_grad()
+    def _ema_update(self):
+        if self._ema is None:
+            self._ema_init()
+        # Warm-up: short effective horizon early on (same rule as timm/diffusers), capped at ema_decay.
+        d = min(self.ema_decay, (1.0 + self.global_step) / (10.0 + self.global_step))
+        cur = [p.detach().float() for _, p in self._ema_named]
+        torch._foreach_mul_(self._ema, d)
+        torch._foreach_add_(self._ema, cur, alpha=1.0 - d)
+
+    def _save_ema_weights(self, model, step_tag: str):
+        """Same payload/format as the raw weights (eval loads it unchanged), EMA tensors swapped in."""
+        sd = model._trainable_state_dict()
+        for (name, p), e in zip(self._ema_named, self._ema):
+            assert name in sd, name
+            sd[name] = e.to(dtype=sd[name].dtype).clone()
+        meta = dict(model.metadata)
+        meta["ema_decay"] = self.ema_decay
+        ema_dir = os.path.join(self.checkpoint_root, "weights_ema")
+        ensure_dir(ema_dir)
+        torch.save({"model": sd, "metadata": meta, "step": self.global_step}, os.path.join(ema_dir, f"{step_tag}.pt"))
 
     def _save_trainer_state(self, state_path: str):
         state_file = os.path.join(state_path, "trainer_state.json")
@@ -474,12 +522,22 @@ class JointPredictFMTrainer:
         self.accelerator.save_state(output_dir=state_path)
         if self.accelerator.is_main_process:
             self._save_trainer_state(state_path)
+            if self._ema is not None:
+                torch.save({"names": [n for n, _ in self._ema_named], "ema": [e.cpu() for e in self._ema]},
+                           os.path.join(state_path, "ema.pt"))
         self.accelerator.wait_for_everyone()
 
         return {"weights_path": ckpt_path, "state_path": state_path}
 
     def load_training_state(self, state_dir: str):
         self.accelerator.load_state(input_dir=state_dir)
+        ema_file = Path(state_dir) / "ema.pt"
+        if self.ema_decay and ema_file.exists():
+            self._ema_init()
+            payload = torch.load(ema_file, map_location="cpu", weights_only=False)
+            assert payload["names"] == [n for n, _ in self._ema_named], "EMA param names changed"
+            self._ema = [e.to(device=t.device) for e, t in zip(payload["ema"], self._ema)]
+            logger.info("Restored EMA shadow from %s", ema_file)
         state_file = Path(state_dir) / "trainer_state.json"
         if state_file.exists():
             with open(state_file, "r", encoding="utf-8") as f:
@@ -560,6 +618,8 @@ class JointPredictFMTrainer:
                         self.scheduler.step()
                     self.optimizer.zero_grad(set_to_none=True)
                     self.global_step += 1
+                    if self.ema_decay:
+                        self._ema_update()
                     global_loss = float(
                         self.accelerator.gather(loss.detach().float().reshape(1)).mean().item()
                     )

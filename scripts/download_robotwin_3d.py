@@ -5,6 +5,7 @@ repo_info().siblings), so files are listed with list_repo_files and fetched one 
 Existing files are skipped, so the script can be re-run to resume.
 
     python scripts/download_robotwin_3d.py --subset-only   # 50 demos per task (training set)
+    python scripts/download_robotwin_3d.py --clean         # the 50 clean demos per task (official protocol)
     python scripts/download_robotwin_3d.py                 # subset, then everything else
 """
 
@@ -133,12 +134,28 @@ def subset_episode_ids(task_map: dict, per_task: int, seed: int = 42):
     return sorted(ids)
 
 
+def clean_episode_ids(task_map: dict, per_task: int = 50):
+    """RoboTwin 2.0 official protocol: the 50 clean demos of each task.
+
+    Each task is a contiguous 550-episode block: offsets 0-499 are domain-randomized, offsets 500-549 are clean.
+    """
+    ids = []
+    for t in sorted(task_map):
+        rng = task_map[t]
+        if rng["episode_end"] - rng["episode_start"] + 1 != 500 + per_task:
+            raise ValueError(f"{t}: expected a {500 + per_task}-episode block, got {rng}")
+        ids.extend(range(rng["episode_start"] + 500, rng["episode_end"] + 1))
+    return sorted(ids)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-task", type=int, default=50)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--subset-only", action="store_true")
+    ap.add_argument("--clean", action="store_true",
+                    help="download only the 50 clean demos per task and write subset_clean50.json")
     a = ap.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -157,6 +174,17 @@ def main():
         print("task_episode_map.json is missing", file=sys.stderr)
         return 1
     task_map = json.loads(tm_path.read_text())["tasks"]
+    have = set(all_files)
+    if a.clean:
+        ids = clean_episode_ids(task_map)
+        (OUT / "subset_clean50.json").write_text(json.dumps(
+            {"per_task": 50, "selection": "clean = offsets 500-549 of each 550-episode task block",
+             "num_episodes": len(ids), "episode_ids": ids}, indent=1))
+        print(f"\nclean subset: {len(task_map)} tasks x 50 = {len(ids):,} episodes")
+        paths = [p for ep in ids for p in _paths_for_episode(ep) if p in have]
+        fail = _run(paths, f"clean subset ({len(ids):,} episodes)", a.workers)
+        print(f"\nclean subset done, {fail} failed")
+        return 0
     sub = subset_episode_ids(task_map, a.per_task, a.seed)
     print(f"\nsubset: {len(task_map)} tasks x {a.per_task} = {len(sub):,} episodes (seed={a.seed})")
     (OUT / f"subset_perTask{a.per_task}_seed{a.seed}.json").write_text(
@@ -164,7 +192,6 @@ def main():
                     "num_episodes": len(sub), "episode_ids": sub}, indent=1)
     )
 
-    have = set(all_files)
     sub_paths = [p for ep in sub for p in _paths_for_episode(ep) if p in have]
     fail = _run(sub_paths, f"subset ({len(sub):,} episodes)", a.workers)
     print(f"\nsubset done, {fail} failed")

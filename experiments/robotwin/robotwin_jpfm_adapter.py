@@ -53,9 +53,12 @@ class RoboTwinJointPredictFMAdapter:
         self._norm_t = Normalize(args={"mean": 0.5, "std": 0.5})
         self._cam_keys = [str(m["key"]) for m in data_cfg.shape_meta.images]
         self.frame_buffer: deque[torch.Tensor] = deque(maxlen=(self.clip_len - 1) * self.frame_interval + 1)
+        # Sparse history (skip_get_obs_within_replan): frames keyed by episode step, only the steps z0 uses.
+        self.frames_by_step: Dict[int, torch.Tensor] = {}
 
     def reset_history(self) -> None:
         self.frame_buffer.clear()
+        self.frames_by_step.clear()
 
     def obs_to_mosaic(self, observation: Dict[str, Any]) -> torch.Tensor:
         """Simulator observation -> [3, 384, 320] mosaic in [-1, 1]."""
@@ -70,12 +73,28 @@ class RoboTwinJointPredictFMAdapter:
         )
         return video[0].to(device=self.device, dtype=self.pixel_dtype)
 
-    def update_history(self, observation: Dict[str, Any]) -> None:
-        """Append the current observation; call after every take_action."""
-        self.frame_buffer.append(self.obs_to_mosaic(observation))
+    def update_history(self, observation: Dict[str, Any], step: int | None = None) -> None:
+        """Append the current observation; call after every take_action.
 
-    def _z0_clip_pixels(self) -> torch.Tensor:
+        With ``step`` (sparse mode) the frame is stored under its episode step instead, and frames no longer
+        reachable by a z0 clip are dropped.
+        """
+        if step is None:
+            self.frame_buffer.append(self.obs_to_mosaic(observation))
+            return
+        self.frames_by_step[int(step)] = self.obs_to_mosaic(observation)
+        horizon = (self.clip_len - 1) * self.frame_interval
+        for k in [k for k in self.frames_by_step if 0 < k < step - horizon]:
+            del self.frames_by_step[k]
+
+    def _z0_clip_pixels(self, step: int | None = None) -> torch.Tensor:
         """clip_len frames spaced frame_interval apart, ending at the current frame (clamped at 0)."""
+        if step is not None:
+            idxs = [max(0, step - i * self.frame_interval) for i in range(self.clip_len)]
+            missing = [i for i in idxs if i not in self.frames_by_step]
+            if missing:
+                raise RuntimeError(f"sparse z0 history is missing steps {missing} at step {step}")
+            return torch.stack([self.frames_by_step[i] for i in reversed(idxs)], dim=0).unsqueeze(0)
         frames = list(self.frame_buffer)
         idxs = [max(0, len(frames) - 1 - i * self.frame_interval) for i in range(self.clip_len)]
         return torch.stack([frames[i] for i in reversed(idxs)], dim=0).unsqueeze(0)
@@ -105,9 +124,9 @@ class RoboTwinJointPredictFMAdapter:
 
     @torch.no_grad()
     def infer_action(self, *, instruction: str, observation: Dict[str, Any], num_inference_steps: int,
-                     text_cfg_scale: float = 1.0) -> Dict[str, torch.Tensor]:
+                     text_cfg_scale: float = 1.0, step: int | None = None) -> Dict[str, torch.Tensor]:
         """Normalized action chunk [1, chunk_size, raw_action_dim]; history must already hold this frame."""
-        pixels = self._z0_clip_pixels()
+        pixels = self._z0_clip_pixels(step)
         proprio = self.normalize_proprio(np.asarray(observation["joint_action"]["vector"], dtype=np.float32))
         context, text_mask = self._encode_instruction(DEFAULT_PROMPT.format(task=instruction))
         extra = {}

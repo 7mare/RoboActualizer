@@ -118,6 +118,7 @@ def create_joint_predict_fm(
     freq_dim: int = 256,
     num_train_timesteps: int = 1000,
     shift: float = 5.0,
+    action_shift: float | None = None,
     num_inference_steps: int = 10,
     action_weight: float = 1.0,
     image_predict_weight: float = 1.0,
@@ -158,6 +159,7 @@ def create_joint_predict_fm(
         freq_dim=freq_dim,
         num_train_timesteps=num_train_timesteps,
         shift=shift,
+        action_shift=action_shift,
         num_inference_steps=num_inference_steps,
         action_weight=action_weight,
         image_predict_weight=image_predict_weight,
@@ -186,6 +188,7 @@ def create_joint_predict_fm(
         "rgb_latent_dtype": rgb_latent_dtype,
         "latent_norm_stats": policy.latent_norm_stats_meta,
         "shift": shift,
+        "action_shift": policy.action_shift,
         **extra_cfg,
     }
     policy.device = device

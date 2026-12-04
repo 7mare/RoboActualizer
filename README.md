@@ -2,9 +2,8 @@
 
 Official codebase for **One from Infinity: Actualizing Futures from Pretrained World Models into Robot Actions**.
 
-<!-- TODO: add the arXiv id and project page once public -->
 [![arXiv](https://img.shields.io/badge/ArXiv-Paper-brown)](https://arxiv.org/pdf/2609.36413)
-[![Hugging Face Model](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Model-f7c843)](https://huggingface.co/db12312607/RoboActualizer)
+[![Hugging Face Model](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Model-f7c843)](https://huggingface.co/Roboactualizer/RoboActualizer)
 
 A pretrained video world model already lays out the plausible futures of a scene. RoboActualizer keeps it frozen and
 learns only a tiny **actualizer** that selects the task-conditioned future and reads out the actions that realize it.
@@ -32,7 +31,9 @@ This repository contains the training and evaluation code on LIBERO, LIBERO-Plus
 | LIBERO (4 suites x 10 tasks x 50) | DiT-S, step 173580 | 4 steps, no CFG | 98.00 | `eval_libero_dits` |
 | LIBERO-Plus (10,030 tasks x 1) | DiT-S, step 173580 | 4 steps, action text-CFG 1.5 | 62.2 | `eval_libero_plus_dits` |
 | LIBERO-Plus (10,030 tasks x 1) | DiT-B, step 130185 | 4 steps, action text-CFG 1.5 | 65.0 | `eval_libero_plus_ditb` |
-| RoboTwin 2.0 (50 tasks x clean/randomized x 25) | DiT-S fp32, step 176540 | 10 steps, no CFG, fp32 | 58.84 | `eval_robotwin_dits` |
+| RoboTwin 2.0, official protocol: train on clean, test Easy / Hard (50 tasks x 2 x 100) | DiT-S fp32, step 262935 | 10 steps, no CFG, fp32 | Easy 85.50 / Hard 21.40 (mean 53.45) | `eval_robotwin_dits_clean` |
+
+RoboTwin 2.0 follows the official leaderboard protocol: training uses only the 50 clean demos per task.
 
 ## Index
 
@@ -54,7 +55,7 @@ Roboactualizer/
 ├── configs/
 │   ├── data/                  # dataset configs (LIBERO, RoboTwin)
 │   ├── model/                 # actualizer + V-JEPA backbone configs
-│   ├── task/                  # training configs: libero_dits, libero_ditb, robotwin_dits
+│   ├── task/                  # training configs: libero_dits, libero_ditb, robotwin_dits_clean
 │   ├── sim_*.yaml             # shared simulator eval settings
 │   └── eval_*.yaml            # one eval config per released checkpoint
 ├── scripts/
@@ -176,11 +177,13 @@ data/libero_mujoco3.3.2/
 ### RoboTwin 2.0
 
 We use the same RoboTwin 2.0 data as flex-pi: [flex-pi/robotwin_3d](https://huggingface.co/datasets/flex-pi/robotwin_3d)
-(LeRobot 2.1, 50 tasks, 27,500 episodes). Training uses a 50-demo-per-task subset (seed 42, 2,500 episodes) and
-RGB only. The script downloads the metadata, `dataset_stats.json` and the subset to `data/robotwin_3d/`:
+(LeRobot 2.1, 50 tasks, 27,500 episodes). Following the official protocol, training uses only the 50 clean demos of
+each task (2,500 episodes; each task is a contiguous 550-episode block whose last 50 episodes are the clean demos) and
+RGB only. The script downloads the metadata and the clean demos to `data/robotwin_3d/` and writes
+`data/robotwin_3d/subset_clean50.json`:
 
 ```bash
-python scripts/download_robotwin_3d.py --subset-only
+python scripts/download_robotwin_3d.py --clean
 python scripts/verify_robotwin_3d.py
 ```
 
@@ -198,20 +201,20 @@ python scripts/precompute_rgb_latents.py task=libero_dits model.latent_norm_stat
     +rgb_latent_cache_dir=./data/int2_clip4/libero
 python scripts/compute_latent_norm_stats.py ./data/int2_clip4/libero
 
-# RoboTwin
-python scripts/precompute_text_embeds.py task=robotwin_dits
-python scripts/precompute_rgb_latents.py task=robotwin_dits model.latent_norm_stats_path=null \
-    +rgb_latent_cache_dir=./data/int4_clip4/robotwin
-python scripts/compute_latent_norm_stats.py ./data/int4_clip4/robotwin
+# RoboTwin (clean subset; action/state stats are computed on the clean demos only)
+python scripts/precompute_text_embeds.py task=robotwin_dits_clean
+python scripts/precompute_rgb_latents.py task=robotwin_dits_clean model.latent_norm_stats_path=null \
+    +rgb_latent_cache_dir=./data/int4_clip4/robotwin_clean
+python scripts/compute_latent_norm_stats.py ./data/int4_clip4/robotwin_clean
 ```
 
 ## Inference with Released Checkpoints
 
-The checkpoints are on [Hugging Face](https://huggingface.co/db12312607/RoboActualizer). Download them into
+The checkpoints are on [Hugging Face](https://huggingface.co/Roboactualizer/RoboActualizer). Download them into
 `checkpoints/roboactualizer/`:
 
 ```bash
-huggingface-cli download db12312607/RoboActualizer --exclude "data/*" --local-dir checkpoints/roboactualizer
+huggingface-cli download Roboactualizer/RoboActualizer --exclude "data/*" --local-dir checkpoints/roboactualizer
 cd checkpoints/roboactualizer && sha256sum -c SHA256SUMS && cd ../..
 ```
 
@@ -219,7 +222,7 @@ cd checkpoints/roboactualizer && sha256sum -c SHA256SUMS && cd ../..
 checkpoints/roboactualizer/
 ├── libero_dits/          step_173580.pt  dataset_stats.json  config.yaml   # LIBERO, LIBERO-Plus (DiT-S)
 ├── libero_ditb/          step_130185.pt  dataset_stats.json  config.yaml   # LIBERO-Plus (DiT-B)
-└── robotwin_dits_fp32/   step_176540.pt  dataset_stats.json  config.yaml   # RoboTwin 2.0
+└── robotwin_clean50_ep15_ashift1/   step_262935.pt  dataset_stats.json  config.yaml   # RoboTwin 2.0, train on clean
 ```
 
 Keep each `dataset_stats.json` next to its checkpoint: evaluation loads it from there and checks it against the hash
@@ -250,15 +253,20 @@ python experiments/libero/summarize_results_plus.py \
     --output_dir ./evaluate_results/libero_plus/<libero_dits|libero_ditb>/<timestamp>
 ```
 
-**RoboTwin 2.0**, all 50 tasks, demo_clean then demo_randomized, unseen instructions (`roboact_libero`):
+**RoboTwin 2.0**, official protocol (`roboact_libero`): 50 tasks x {demo_clean (Easy), demo_randomized (Hard)} x 100
+episodes, env seeds from 100000 (expert-valid seeds only), unseen instructions. Only the frames the z0 clip uses are rendered
+(`skip_get_obs_within_replan`), which gives the same policy inputs with about 6x fewer ray-traced renders:
 
 ```bash
 conda activate roboact_libero
-python experiments/robotwin/run_robotwin_manager.py --config-name eval_robotwin_dits \
-    ckpt=checkpoints/roboactualizer/robotwin_dits_fp32/step_176540.pt MULTIRUN.gpu_ids=[0,1] MULTIRUN.max_tasks_per_gpu=2
+python experiments/robotwin/run_robotwin_manager.py --config-name eval_robotwin_dits_clean \
+    ckpt=checkpoints/roboactualizer/robotwin_clean50_ep15_ashift1/step_262935.pt MULTIRUN.gpu_ids=[0,1] MULTIRUN.max_tasks_per_gpu=3
 # results: ./evaluate_results/robotwin/<ckpt_tag>/<timestamp>/summary.csv
 # resume:  add MULTIRUN.resume_dir=./evaluate_results/robotwin/<ckpt_tag>/<timestamp>
-# <ckpt_tag>: <dir above checkpoints/>_step_176540, e.g. Roboactualizer_step_176540
+# per task and phase, <task>/_episodes_{clean,random}.json records each episode's seed and outcome
+# fewer episodes first, more later:  EVALUATION.eval_num_episodes=25, then rerun with
+#   EVALUATION.eval_num_episodes=75 MULTIRUN.continue_from=<first result dir>   (starts at each task's next_seed)
+# Easy results first:  MULTIRUN.phase_order=clean_first
 ```
 
 **Single task / single phase:**
@@ -266,8 +274,8 @@ python experiments/robotwin/run_robotwin_manager.py --config-name eval_robotwin_
 ```bash
 CUDA_VISIBLE_DEVICES=0 python experiments/libero/eval_libero_single.py --config-name eval_libero_dits \
     ckpt=checkpoints/roboactualizer/libero_dits/step_173580.pt EVALUATION.task_suite_name=libero_spatial EVALUATION.task_id=0 EVALUATION.output_dir=./evaluate_results/libero/debug
-python experiments/robotwin/eval_robotwin_single.py --config-name eval_robotwin_dits \
-    ckpt=checkpoints/roboactualizer/robotwin_dits_fp32/step_176540.pt EVALUATION.task_name=adjust_bottle EVALUATION.task_config=demo_clean gpu_id=0
+python experiments/robotwin/eval_robotwin_single.py --config-name eval_robotwin_dits_clean \
+    ckpt=checkpoints/roboactualizer/robotwin_clean50_ep15_ashift1/step_262935.pt EVALUATION.task_name=adjust_bottle EVALUATION.task_config=demo_clean gpu_id=0
 ```
 
 RoboTwin workers pick GPUs with `MULTIRUN.gpu_ids` (physical ids); LIBERO uses `CUDA_VISIBLE_DEVICES`. A worker needs
@@ -281,7 +289,7 @@ Single GPU, `roboact_libero`:
 conda activate roboact_libero
 CUDA_VISIBLE_DEVICES=0 python scripts/train.py task=libero_dits      # DiT-S, bf16, 20 epochs (173,580 steps)
 CUDA_VISIBLE_DEVICES=0 python scripts/train.py task=libero_ditb      # DiT-B, bf16, 15 epochs (130,185 steps)
-CUDA_VISIBLE_DEVICES=0 python scripts/train.py task=robotwin_dits    # DiT-S, fp32 master weights, 10 epochs (176,540 steps)
+CUDA_VISIBLE_DEVICES=0 python scripts/train.py task=robotwin_dits_clean  # DiT-S, fp32 master weights, clean demos only, 15 epochs (262,935 steps)
 ```
 
 Checkpoints go to `output_dir` of the task config (`./runs/<run_name>/` for LIBERO). Logging uses wandb; add
@@ -304,6 +312,11 @@ found automatically; pass `EVALUATION.dataset_stats_path=...` if it lives elsewh
 | `model.eval_encode_fp32` | encode the observation clip in fp32 (matches the cached training latents) |
 | `EVALUATION.text_cfg_scale` | action text-CFG scale (default 1.5; 1.0 disables it) |
 | `EVALUATION.num_inference_steps` | denoising steps (10) |
+| `model.action_shift` | flow-matching sigma shift of the action branch (default: same as `model.shift`; 1.0 for `robotwin_dits_clean`) |
+| `weight_decay_exclude_1d` | no weight decay on 1-D params (biases, norm gains) |
+| `ema_decay` | keep an EMA of the trainable params, saved to `checkpoints/weights_ema/` (e.g. 0.9999) |
+| `EVALUATION.skip_get_obs_within_replan` | RoboTwin: render only the frames a z0 clip uses (same inputs, fewer renders) |
+| `EVALUATION.policy_seed` | RoboTwin: seed of the policy noise, separate from the env seed |
 | `model.use_kv_cache`, `use_cuda_graph`, `use_adaln_cache`, `use_cross_kv_cache` | inference speedups, on by default; outputs are bit-identical with them off |
 
 ## Acknowledgements

@@ -6,8 +6,8 @@ training pipeline (processor transforms, camera concat/mosaic, resize/crop/norma
 
     python scripts/precompute_rgb_latents.py task=libero_dits model.latent_norm_stats_path=null \
         +rgb_latent_cache_dir=./data/int2_clip4/libero
-    python scripts/precompute_rgb_latents.py task=robotwin_dits model.latent_norm_stats_path=null \
-        +rgb_latent_cache_dir=./data/int4_clip4/robotwin
+    python scripts/precompute_rgb_latents.py task=robotwin_dits_clean model.latent_norm_stats_path=null \
+        +rgb_latent_cache_dir=./data/int4_clip4/robotwin_clean
 
 Writes <cache_dir>/<suite>/episode_XXXXXX.pt and latents_meta.json per suite.
 """

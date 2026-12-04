@@ -137,7 +137,7 @@ class RunningState:
     process: subprocess.Popen[str]
 
 
-@hydra.main(version_base="1.3", config_path="../../configs", config_name="eval_robotwin_dits.yaml")
+@hydra.main(version_base="1.3", config_path="../../configs", config_name="eval_robotwin_dits_clean.yaml")
 def main(cfg: DictConfig):
     if cfg.ckpt is None:
         raise ValueError("`ckpt` must not be None.")
@@ -237,7 +237,14 @@ def main(cfg: DictConfig):
         except Exception:
             return None  # unreadable result: rerun
 
+    # phase_order: "interleaved" (default) runs each task's clean phase and chains its random phase right after;
+    # "clean_first" queues every clean phase before any random phase (Easy results arrive early).
+    phase_order = str(cfg.MULTIRUN.get("phase_order", "interleaved") or "interleaved")
+    if phase_order not in {"interleaved", "clean_first"}:
+        raise ValueError(f"MULTIRUN.phase_order must be interleaved|clean_first, got {phase_order!r}")
+    clean_first = phase_order == "clean_first"
     pending_tasks: deque[tuple[str, str]] = deque()
+    random_later: list[tuple[str, str]] = []
     resumed_clean = resumed_random = 0
     for task in tasks:
         r_clean = _done_rate(task, "clean")
@@ -248,10 +255,16 @@ def main(cfg: DictConfig):
         if r_random is not None:
             task_rates[task]["random"] = r_random
             resumed_random += 1
-        if r_clean is None:
+        if clean_first:
+            if r_clean is None:
+                pending_tasks.append((task, "clean"))
+            if r_random is None:
+                random_later.append((task, "random"))
+        elif r_clean is None:
             pending_tasks.append((task, "clean"))
         elif r_random is None:
             pending_tasks.append((task, "random"))
+    pending_tasks.extend(random_later)
     if resumed_clean or resumed_random:
         print(
             f"[resume] reused clean {resumed_clean}/{len(tasks)}, "
@@ -271,6 +284,22 @@ def main(cfg: DictConfig):
             f.write(line + "\n")
             f.flush()
 
+    # continue_from: a finished eval dir; each (task, phase) job starts at that run's recorded next_seed
+    # (<task>/_episodes_<phase>.json), so this run adds episodes after the earlier ones (e.g. 25 + 75 = official 100).
+    continue_from = cfg.MULTIRUN.get("continue_from", None)
+    start_seeds: dict[tuple[str, str], int] = {}
+    if continue_from:
+        prev_dir = _resolve_path(str(continue_from), base=PROJECT_ROOT)
+        if any(ov.split("=", 1)[0].lstrip("+~") == "EVALUATION.start_seed" for ov in extra_overrides):
+            raise ValueError("MULTIRUN.continue_from sets EVALUATION.start_seed per job; do not pass it as well.")
+        for task in tasks:
+            for ph in ("clean", "random"):
+                f = prev_dir / task / f"_episodes_{ph}.json"
+                if not f.is_file():
+                    raise FileNotFoundError(f"continue_from: missing {f}")
+                start_seeds[(task, ph)] = int(json.loads(f.read_text(encoding="utf-8"))["next_seed"])
+        print(f"[continue_from] {prev_dir}: per-task start seeds loaded for {len(tasks)} tasks", flush=True)
+
     def build_cmd(*, task_name: str, gpu_id: int, phase: str) -> list[str]:
         task_config = phase_to_task_config[phase]
         cmd = [
@@ -286,6 +315,8 @@ def main(cfg: DictConfig):
             f"EVALUATION.output_dir={str(output_dir)}",
         ]
         cmd.extend(extra_overrides)
+        if start_seeds:
+            cmd.append(f"EVALUATION.start_seed={start_seeds[(task_name, phase)]}")
         return cmd
 
     def launch_phase(task_name: str, gpu_id: int, phase: str) -> RunningState:
@@ -454,7 +485,7 @@ def main(cfg: DictConfig):
                 f"success_rate={success_rate:.4f}"
             )
 
-            if state.phase == "clean":
+            if state.phase == "clean" and not clean_first:
                 existing_random = _done_rate(state.task_name, "random")
                 if existing_random is None:
                     running_states.append(launch_phase(

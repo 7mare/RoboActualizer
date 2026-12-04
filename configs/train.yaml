@@ -30,6 +30,8 @@ fp32_master_weights: false
 seed: 42
 max_grad_norm: 1.0
 weight_decay: 0.0
+weight_decay_exclude_1d: false # true: no weight decay on biases / norm gains
+ema_decay: null               # e.g. 0.9999: keep an EMA of the trainable params, saved as checkpoints/weights_ema/
 resume: null
 
 # wandb

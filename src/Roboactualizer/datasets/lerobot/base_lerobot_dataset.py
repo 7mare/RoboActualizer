@@ -347,14 +347,17 @@ class BaseLerobotDataset(torch.utils.data.Dataset):
             return stepwise_mean, stepwise_std, global_mean, global_std
 
         def exact_quantiles(chunks, q):
-            """Exact quantile of chunks [L_i, T, D] -> (stepwise [T, D], global [D])."""
+            """Exact quantile of chunks [L_i, T, D] -> (stepwise [T, D], global [D]).
+
+            numpy instead of torch.quantile (which rejects inputs > 2**24 elements, e.g. RoboTwin's 560k x 33
+            action windows); same exact linear-interpolation quantile.
+            """
+            import numpy as _np
             x = torch.cat(chunks, dim=0)  # [N, T, D]
             N, T, D = x.shape
-            stepwise = torch.stack([
-                torch.stack([torch.quantile(x[:, t, d], q) for d in range(D)]) for t in range(T)
-            ])
-            flat = x.reshape(N * T, D)
-            global_q = torch.stack([torch.quantile(flat[:, d], q) for d in range(D)])
+            xn = x.numpy()
+            stepwise = torch.from_numpy(_np.quantile(xn, q, axis=0)).to(x.dtype)            # [T, D]
+            global_q = torch.from_numpy(_np.quantile(xn.reshape(N * T, D), q, axis=0)).to(x.dtype)  # [D]
             return stepwise, global_q
 
         stats = {"state": DefaultDict(dict), "action": DefaultDict(dict), "num_episodes": episodes_num, "num_transition": self.multi_dataset.num_frames}

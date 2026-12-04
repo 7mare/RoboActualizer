@@ -1,6 +1,6 @@
 """Evaluate one RoboTwin task/phase: forwards the eval config to RoboTwin's script/eval_policy.py.
 
-    python experiments/robotwin/eval_robotwin_single.py --config-name eval_robotwin_dits \
+    python experiments/robotwin/eval_robotwin_single.py --config-name eval_robotwin_dits_clean \
         EVALUATION.task_name=click_alarmclock EVALUATION.task_config=demo_clean gpu_id=0
 """
 
@@ -106,7 +106,7 @@ def _append_override(overrides: list[str], key: str, value: Any, *, skip_none: b
     overrides.extend([f"--{key}", _format_override_value(value)])
 
 
-@hydra.main(version_base="1.3", config_path="../../configs", config_name="eval_robotwin_dits.yaml")
+@hydra.main(version_base="1.3", config_path="../../configs", config_name="eval_robotwin_dits_clean.yaml")
 def main(cfg: DictConfig):
     if cfg.ckpt is None:
         raise ValueError("`ckpt` must not be None.")
@@ -168,6 +168,8 @@ def main(cfg: DictConfig):
     _append_override(overrides, "task_config", cfg.EVALUATION.task_config)
     _append_override(overrides, "ckpt_setting", str(ckpt_path))
     _append_override(overrides, "seed", cfg.seed)
+    _append_override(overrides, "policy_seed", cfg.EVALUATION.get("policy_seed", None))
+    _append_override(overrides, "start_seed", cfg.EVALUATION.get("start_seed", None))
     _append_override(overrides, "policy_name", cfg.EVALUATION.policy_name)
     _append_override(overrides, "instruction_type", cfg.EVALUATION.instruction_type)
     _append_override(overrides, "eval_num_episodes", cfg.EVALUATION.eval_num_episodes)

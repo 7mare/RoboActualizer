@@ -46,40 +46,62 @@ def _compose_sim_cfg(sim_cfg_path: str, sim_task: Optional[str]) -> DictConfig:
 class JointPredictFMRobotWinPolicy:
     """Action queue around the adapter.
 
-    Every take_action step feeds an observation: z0 is a clip that needs the per-step frame history.
+    Dense mode feeds an observation every take_action step (per-step frame history for the z0 clip).
+    Sparse mode (``sparse_obs``, RoboTwin's skip_get_obs_within_replan) asks for an observation only on the steps
+    whose frame a z0 clip uses: replans happen every ``replan_steps`` steps and z0 at replan step r reads frames
+    r, r - interval, ..., r - (clip_len - 1) * interval (clamped at 0). Same policy inputs as dense mode, with far
+    fewer (ray-traced) renders; the eval video becomes low-FPS.
     """
 
-    def __init__(self, adapter, replan_steps: int, num_inference_steps: int, text_cfg_scale: float) -> None:
+    def __init__(self, adapter, replan_steps: int, num_inference_steps: int, text_cfg_scale: float,
+                 sparse_obs: bool = False) -> None:
         self.adapter = adapter
         self.replan_steps = int(max(1, replan_steps))
         self.num_inference_steps = int(num_inference_steps)
         self.text_cfg_scale = float(text_cfg_scale)
         self.pending_actions: deque[np.ndarray] = deque()
+        self.sparse_obs = bool(sparse_obs)
+        self.t = 0  # take_action steps issued in this episode
 
-    def _fill_action_queue(self, observation: Dict[str, Any], instruction: str) -> None:
+    def _needs_frame(self, t: int) -> bool:
+        return any((t + i * self.adapter.frame_interval) % self.replan_steps == 0
+                   for i in range(self.adapter.clip_len))
+
+    def _fill_action_queue(self, observation: Dict[str, Any], instruction: str, step: int | None = None) -> None:
         pred = self.adapter.infer_action(
             instruction=instruction,
             observation=observation,
             num_inference_steps=self.num_inference_steps,
             text_cfg_scale=self.text_cfg_scale,
+            step=step,
         )
         chunk = self.adapter.denormalize_action(pred["action"])[0]  # [K, 14] absolute joint targets
         for i in range(min(self.replan_steps, chunk.shape[0])):
             self.pending_actions.append(np.asarray(chunk[i], dtype=np.float32))
 
     def should_request_observation(self) -> bool:
-        return True
+        return (not self.sparse_obs) or self._needs_frame(self.t)
 
     def step(self, task_env, observation: Optional[Dict[str, Any]]) -> None:
-        # Record the frame first: z0 always ends with the view seen before this step's action.
-        self.adapter.update_history(observation)
-        if not self.pending_actions:
-            self._fill_action_queue(observation, task_env.get_instruction())
+        if not self.sparse_obs:
+            # Record the frame first: z0 always ends with the view seen before this step's action.
+            self.adapter.update_history(observation)
+            if not self.pending_actions:
+                self._fill_action_queue(observation, task_env.get_instruction())
+        else:
+            if observation is not None:
+                self.adapter.update_history(observation, step=self.t)
+            if not self.pending_actions:
+                if observation is None or self.t % self.replan_steps != 0:
+                    raise RuntimeError(f"sparse obs: replan at step {self.t} without an observation")
+                self._fill_action_queue(observation, task_env.get_instruction(), step=self.t)
         task_env.take_action(self.pending_actions.popleft(), action_type="qpos")
+        self.t += 1
 
     def reset(self) -> None:
         self.pending_actions.clear()
         self.adapter.reset_history()
+        self.t = 0
 
 
 def encode_obs(observation: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -104,7 +126,9 @@ def get_model(usr_args: Dict[str, Any]):
     model_dtype = _MODEL_DTYPES[str(usr_args.get("mixed_precision") or cfg.mixed_precision)]
 
     # Seed torch: FlowPolicy.generate draws its initial noise from the global RNG.
-    set_global_seed(int(usr_args["seed"]), get_worker_init_fn=False)
+    # policy_seed (optional) decouples it from RoboTwin's env seed (official protocol: seed 0 -> env seeds 100000+).
+    policy_seed = usr_args.get("policy_seed")
+    set_global_seed(int(usr_args["seed"] if policy_seed is None else policy_seed), get_worker_init_fn=False)
 
     with _cwd(PROJECT_ROOT):
         check_ckpt_matches_cfg(checkpoint_path, cfg)
@@ -124,6 +148,7 @@ def get_model(usr_args: Dict[str, Any]):
         replan_steps=int(usr_args.get("replan_steps") or cfg.EVALUATION.replan_steps),
         num_inference_steps=int(usr_args.get("num_inference_steps") or cfg.EVALUATION.num_inference_steps),
         text_cfg_scale=float(usr_args.get("text_cfg_scale", cfg.EVALUATION.text_cfg_scale)),
+        sparse_obs=str(usr_args.get("skip_get_obs_within_replan", False)).strip().lower() in {"1", "true", "yes"},
     )
 
 

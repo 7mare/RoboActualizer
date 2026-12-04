@@ -14,6 +14,7 @@ from collections import deque
 import traceback
 
 import yaml
+import json
 from datetime import datetime
 import importlib
 import argparse
@@ -203,11 +204,16 @@ def main(usr_args):
     seed = usr_args["seed"]
 
     st_seed = 100000 * (1 + seed)
+    # start_seed: continue an earlier run (its _episodes_*.json "next_seed") to add more episodes later.
+    start_seed = usr_args.get("start_seed")
+    if start_seed is not None and str(start_seed).strip().lower() not in {"", "none", "null"}:
+        st_seed = int(start_seed)
     suc_nums = []
     test_num = eval_num_episodes
     topk = 1
 
     model = get_model(usr_args)
+    record_path = os.path.join(save_dir, f"_episodes_{_result_suffix_from_task_config(task_config)}.json")
     st_seed, suc_num = eval_policy(task_name,
                                    TASK_ENV,
                                    args,
@@ -216,7 +222,12 @@ def main(usr_args):
                                    test_num=test_num,
                                    video_size=video_size,
                                    instruction_type=instruction_type,
-                                   skip_get_obs_within_replan=skip_get_obs_within_replan)
+                                   skip_get_obs_within_replan=skip_get_obs_within_replan,
+                                   record_path=record_path,
+                                   record_meta={"task_name": task_name, "task_config": task_config,
+                                                "seed": seed, "st_seed": st_seed, "test_num": test_num,
+                                                "instruction_type": instruction_type,
+                                                "skip_get_obs_within_replan": skip_get_obs_within_replan})
     suc_nums.append(suc_num)
 
     topk_success_rate = sorted(suc_nums, reverse=True)[:topk]
@@ -241,7 +252,9 @@ def eval_policy(task_name,
                 test_num=100,
                 video_size=None,
                 instruction_type=None,
-                skip_get_obs_within_replan=False):
+                skip_get_obs_within_replan=False,
+                record_path=None,
+                record_meta=None):
     print(f"\033[34mTask Name: {args['task_name']}\033[0m")
     print(f"\033[34mPolicy Name: {args['policy_name']}\033[0m")
 
@@ -259,6 +272,19 @@ def eval_policy(task_name,
 
     now_seed = st_seed
     task_total_reward = 0
+    episode_records = []
+
+    def _write_record(next_seed):
+        # Which seeds were evaluated (expert-valid seeds, in order) and how each went; next_seed continues the run.
+        if record_path is None:
+            return
+        payload = dict(record_meta or {})
+        payload.update({"num_episodes": len(episode_records), "num_success": int(sum(r["success"] for r in episode_records)),
+                        "next_seed": int(next_seed), "episodes": episode_records})
+        tmp = f"{record_path}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(payload, f, indent=1)
+        os.replace(tmp, record_path)
     clear_cache_freq = args["clear_cache_freq"]
 
     args["eval_mode"] = True
@@ -392,6 +418,9 @@ def eval_policy(task_name,
             print("\033[92mSuccess!\033[0m")
         else:
             print("\033[91mFail!\033[0m")
+        episode_records.append({"episode": len(episode_records), "seed": int(now_seed), "success": bool(succ),
+                                "steps": int(TASK_ENV.take_action_cnt), "instruction": str(instruction)})
+        _write_record(now_seed + 1)
 
         now_id += 1
         TASK_ENV.close_env(clear_cache=((succ_seed + 1) % clear_cache_freq == 0))
